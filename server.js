@@ -70,8 +70,9 @@ app.post('/api/scan-once', async (req, res) => {
   const cookieFlag = fs.existsSync(cookiesPath) ? ` --cookies "${cookiesPath}"` : '';
 
   try {
+    // Se eliminó el parámetro -f estricto para permitir que yt-dlp elija el mejor formato compatible
     await execAsync(
-      `yt-dlp${cookieFlag} --no-check-certificates --no-warnings -f "best[ext=mp4]/best" -o "${rawFile}" "${url}"`
+      `yt-dlp${cookieFlag} --no-check-certificates --no-warnings -o "${rawFile}" "${url}"`
     );
 
     if (!fs.existsSync(rawFile)) {
