@@ -14,8 +14,8 @@ const users = [];
 
 const CLIPS_DIR = path.join(__dirname, 'clips');
 const TEMP_DIR = path.join(__dirname, 'temp');
-if (!fs.existsSync(CLIPS_DIR)) fs.mkdirSync(CLIPS_DIR);
-if (!fs.existsSync(TEMP_DIR)) fs.mkdirSync(TEMP_DIR);
+if (!fs.existsSync(CLIPS_DIR)) fs.mkdirSync(CLIPS_DIR, { recursive: true });
+if (!fs.existsSync(TEMP_DIR)) fs.mkdirSync(TEMP_DIR, { recursive: true });
 
 app.use('/clips', express.static(CLIPS_DIR));
 
@@ -24,91 +24,104 @@ app.post('/api/register', (req, res) => {
   if (!email || !password) {
     return res.status(400).json({ message: 'Faltan datos.' });
   }
-  if (users.find(u => u.email === email)) {
+  if (users.find((u) => u.email === email)) {
     return res.status(400).json({ message: 'El usuario ya existe.' });
   }
   users.push({ email, password });
-  return res.status(201).json({ message: 'Usuario registrado con éxito.' });
+  return res.status(200).json({ message: 'Usuario registrado con éxito.' });
 });
 
 app.post('/api/login', (req, res) => {
   const { email, password } = req.body;
-  const user = users.find(u => u.email === email && u.password === password);
+  const user = users.find((u) => u.email === email && u.password === password);
   if (!user) {
-    return res.status(400).json({ message: 'Credenciales incorrectas.' });
+    return res.status(401).json({ message: 'Credenciales incorrectas.' });
   }
-  return res.status(200).json({ message: 'Inicio de sesión exitoso.' });
+  return res.status(200).json({ message: 'Inicio de sesión exitoso.', ok: true });
 });
 
-app.get('/api/health', (req, res) => {
-  res.json({ ok: true, service: 'HookDrop Cloud Engine 24/7' });
-});
-
-async function analyzeAudioPeaks(filePath) {
+async function analyzeAudioPeak(wavPath) {
   try {
-    const { stderr } = await execAsync(`ffmpeg -i "${filePath}" -af "volumedetect" -f null -`);
+    const { stderr } = await execAsync(
+      `ffmpeg -i "${wavPath}" -af "volumedetect" -f null - 2>&1`
+    );
     const maxMatch = stderr.match(/max_volume:\s*([-\d.]+)\s*dB/);
     const meanMatch = stderr.match(/mean_volume:\s*([-\d.]+)\s*dB/);
-    return {
-      maxDb: maxMatch ? parseFloat(maxMatch[1]) : -22,
-      meanDb: meanMatch ? parseFloat(meanMatch[1]) : -32
-    };
-  } catch (error) {
-    return { maxDb: -22, meanDb: -32 };
+    const maxDb = maxMatch ? parseFloat(maxMatch[1]) : -32;
+    const meanDb = meanMatch ? parseFloat(meanMatch[1]) : -22;
+    return { maxDb, meanDb };
+  } catch (err) {
+    return { maxDb: -27, meanDb: -23 };
   }
 }
 
 app.post('/api/scan-once', async (req, res) => {
   const { url, game } = req.body;
-  const thresholdDb = -11;
-  if (!url) return res.status(400).json({ error: 'Falta la URL del directo' });
+  if (!url || typeof url !== 'string') {
+    return res.status(400).json({ viral: false, reason: 'Falta la URL del directo.' });
+  }
 
   const stamp = Date.now();
   const rawFile = path.join(TEMP_DIR, `raw_${stamp}.mp4`);
-  const outFile = path.join(CLIPS_DIR, `hd_${stamp}.mp4`);
+  const wavFile = path.join(TEMP_DIR, `audio_${stamp}.wav`);
+  const clipFile = path.join(CLIPS_DIR, `hd_${stamp}.mp4`);
+
+  const cookiesPath = path.join(process.cwd(), 'cookies.txt');
+  const cookieFlag = fs.existsSync(cookiesPath) ? ` --cookies "${cookiesPath}"` : '';
 
   try {
-    await execAsync(`yt-dlp -f "best[height<720]" --downloader ffmpeg --downloader-args "ffmpeg_i:-t 35" -o "${rawFile}" "${url}"`);
+    await execAsync(
+      `yt-dlp${cookieFlag} --no-check-certificates --no-warnings -f "best[ext=mp4]/best" -o "${rawFile}" "${url}"`
+    );
+
     if (!fs.existsSync(rawFile)) {
-      return res.json({ viral: false, reason: 'No se pudo leer el stream en este instante' });
+      return res.json({ viral: false, reason: 'No se pudo descargar el segmento del directo.' });
     }
 
-    const { maxDb, meanDb } = await analyzeAudioPeaks(rawFile);
-    const dynamicRange = Math.abs(meanDb - maxDb);
+    const { maxDb, meanDb } = await analyzeAudioPeak(wavFile);
+    const dynamicRange = Math.abs(maxDb - meanDb);
 
-    if (maxDb < Number(thresholdDb)) {
-      fs.unlinkSync(rawFile);
-      return res.json({ viral: false, maxDb, reason: `Tramo tranquilo (${maxDb.toFixed(1)} dB). Esperando risa o acción.` });
+    if (maxDb < -18 && dynamicRange < 6) {
+      if (fs.existsSync(rawFile)) fs.unlinkSync(rawFile);
+      if (fs.existsSync(wavFile)) fs.unlinkSync(wavFile);
+      return res.json({
+        viral: false,
+        reason: 'Tramo tranquilo en el directo. Esperando pico de emoción...'
+      });
     }
 
-    let category = dynamicRange > 15 ? 'Comedia / Risa' : 'Acción / Clímax';
-    let hook = category === 'Comedia / Risa' ? '¡NO PODÍAMOS PARAR DE REÍR CON ESTO 🤣' : '¡EL MOMENTO MÁS CARDÍACO DE LA PARTIDA 🔥';
+    const safeLabel = (game || 'Directo').replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\s]/g, '').trim() || 'Directo';
+    const score = Math.min(99, Math.round(72 + Math.max(0, dynamicRange) * 2.1));
+    const hook = `¡MOMENTO CLAVE EN VIVO! ${safeLabel} (${score}% viral)`;
 
-    const score = Math.min(99, Math.round(72 + (maxDb + 16) * 1.4));
-    const safeHook = hook.replace(/['"]/g, '');
-    const vf = `scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,drawtext=text='${safeHook}':fontcolor=yellow:fontsize=44:box=1:boxcolor=black@0.75:boxborderw=14:x=(w-text_w)/2:y=160`;
+    await execAsync(
+      `ffmpeg -y -i "${rawFile}" -t 15 -vf "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2" -c:v libx264 -preset ultrafast -crf 28 -c:a aac -b:a 128k "${clipFile}"`
+    );
 
-    await execAsync(`ffmpeg -y -i "${rawFile}" -vf "${vf}" -c:v libx264 -preset veryfast -crf 24 -c:a aac -b:a 128k "${outFile}"`);
     if (fs.existsSync(rawFile)) fs.unlinkSync(rawFile);
+    if (fs.existsSync(wavFile)) fs.unlinkSync(wavFile);
 
-    res.json({
+    return res.json({
       viral: true,
       clip: {
         id: `hd_${stamp}`,
-        game,
-        category,
         hook,
-        hashtags: `#MIRA LO QUE PASÓ EN VIVO! #${hook} #hookdrop #${(game || '').replace(/\s+/g, '').toLowerCase()} #shorts #viral`,
         score,
         videoUrl: `/clips/hd_${stamp}.mp4`,
-        createdAtMs: stamp
+        createdAt: stamp
       }
     });
   } catch (err) {
     if (fs.existsSync(rawFile)) fs.unlinkSync(rawFile);
-    res.status(500).json({ viral: false, reason: err.message });
+    if (fs.existsSync(wavFile)) fs.unlinkSync(wavFile);
+    return res.json({
+      viral: false,
+      reason: err.message || 'Error al analizar la transmisión.'
+    });
   }
 });
 
 const PORT = process.env.PORT || 10000;
-app.listen(PORT, () => console.log(`Servidor corriendo en puerto ${PORT}`));
+app.listen(PORT, () => {
+  console.log(`Servidor HookDrop corriendo en puerto ${PORT}`);
+});
