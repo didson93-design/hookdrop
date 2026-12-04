@@ -68,11 +68,12 @@ app.post('/api/scan-once', async (req, res) => {
 
   const cookiesPath = path.join(process.cwd(), 'cookies.txt');
   const cookieFlag = fs.existsSync(cookiesPath) ? ` --cookies "${cookiesPath}"` : '';
+  const userAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
   try {
-    // Se eliminó el parámetro -f estricto para permitir que yt-dlp elija el mejor formato compatible
     await execAsync(
-      `yt-dlp${cookieFlag} --no-check-certificates --no-warnings -o "${rawFile}" "${url}"`
+      `yt-dlp${cookieFlag} --add-header "User-Agent:${userAgent}" --no-check-certificates --no-warnings -o "${rawFile}" "${url}"`
     );
 
     if (!fs.existsSync(rawFile)) {
